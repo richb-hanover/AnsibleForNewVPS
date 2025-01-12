@@ -22,46 +22,50 @@ The [Ansible Get Started](https://www.ansible.com/resources/get-started) page
 tells how to install Ansible on your laptop/desktop (the control computer).
 There are installers for Linux, Windows, macOS.
 
-## Set up `deploy` account on a new server
+## Create `deploy` account on a new server
 
+This playbook configures a new `deploy` user on a new computer.
+It uses an existing account (default `root`) to ssh in with
+a password.
 Run this playbook (on your control computer)
-*one time* for every new VPS server. 
-It directs the target computer(s) to create a `deploy` user, 
-set up proper sudo access with your public key, 
-force ssh public key logins (no passwords permitted),
-and disable root logins.
+*one time* for every new server. 
 
-Since it doesn't rely on public keys for this initial login,
-you will be prompted for the root password
-because of the -k option (this one time only). 
-You will also be prompted to enter a *sudo* password
+The playbook creates a `deploy` user, 
+sets up proper sudo access with your public key, 
+forces ssh public key logins (no passwords permitted),
+and disables root logins.
+
+Since there won't be a public key for this initial connection,
+you will be prompted for the (existing) "root" password.
+You will also be prompted to enter a password
 to be used with the `deploy` account.
 
 **Note: This script defaults to using the root log in.**
-Append `-e ansible_user=other_user`
-  substituting `other_user` in place of `root`
+To use another account, append `-e ansible_user=other_user`
+  to log in as `other_user` instead of `root`
 
 ```
-ansible-playbook -i "hostname," setup_deploy_account.yml -k
+ansible-playbook -i "hostname," create_deploy_account.yml -k
 -- or, if they're not "root"... --
-ansible-playbook -i "hostname," setup_deploy_account.yml -k -e ansible_user=other_user
+ansible-playbook -i "hostname," create_deploy_account.yml -k \
+    -e ansible_user=other_user
 ```
 
 If you see an error message mentioning "host fingerprint", you should `ssh root@hostname` one time. 
 You don't even need to log in - just make the SSH connection and accept the fingerprint for the target machine. 
 Then re-run the command below.
 
-## Updating existing _sudo_ user account
+## Update existing _sudo_ user account
 
 For a server that already has a sudo account (not named `root`),
 you can change that account to use your SSH key
-and set up other SSH
-hygiene (no root login, no password logins, sudo access).
-Use the _setup\_old\_account.yml_ script and
+and set up other SSH hygiene
+(no root login, no password logins, sudo access).
+Use the _setup\_existing\_account.yml_ script and
 enter the SSH password and the sudo password when prompted.
 
 ```
-ansible-playbook -i "hostname," setup_old_account.yml \
+ansible-playbook -i "hostname," setup_existing_account.yml \
    -e ansible_user=TheAccount --ask-pass --ask-become-pass
 
 ```
