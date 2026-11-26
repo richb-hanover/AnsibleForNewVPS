@@ -1,0 +1,337 @@
+---
+
+##############################################################
+#
+# setup_nettest_portable.yml
+#
+# This Ansible playbook turns a freshly-imaged Armbian/Ubuntu board
+#   into a "nettest-portable" network test server. It performs these tasks:
+#
+#  1. Log in as root, using the root password given on the command line
+#  2. Create a 'nettest' user (password "nettest1234") with sudo access
+#     (no SSH key: the admin logs in with the password, and should change it)
+#  3. Set the time zone to America/New_York (DST is automatic)
+#  4. Install dig (bind9-dnsutils) and ifconfig (net-tools)
+#  5. Set the hostname to "nettest"
+#  6. Install Docker CE (+ compose plugin) from Docker's repository
+#  7. Install and start the nettest-portable containers in ~nettest,
+#     following https://github.com/richb-hanover/nettest-portable
+#     Its "mdns" container advertises nettest.local, so the host's
+#     own avahi-daemon is disabled (only one mDNS responder per host)
+#  8. Disallow root logins over SSH (password logins stay enabled)
+#  9. Configure all Ethernet interfaces for DHCP, then reboot
+#
+# After the reboot the box may have a new IP address: use nettest.local
+#
+# ----------------
+#
+# BEFORE RUNNING: Armbian (and similar board images) force an interactive
+#   "first login" wizard. Ansible can't answer it, so do it by hand once:
+#
+#     ssh root@IP-ADDRESS        (default password is often 1234)
+#
+#   - Set a new root password when asked
+#   - When asked to create a user, press Ctrl-C to skip
+#     (or create any user EXCEPT 'nettest')
+#   - Log out once you reach a shell prompt
+#
+#   This also saves the box's fingerprint in your known_hosts file.
+#
+# To run the script, enter the following command:
+#
+#   ansible-playbook -i "IP-ADDRESS," setup_nettest_portable.yml \
+#      -e root_password=THE-ROOT-PASSWORD
+#
+#  * Keep the trailing comma (",") after the IP address
+#  * Requires sshpass on the control computer (brew install sshpass)
+#  * Tip: start the command with a space to keep it out of shell history
+#
+# Re-running: root login is disabled after the first run, so re-run as nettest
+#   (substitute the current password if the admin has changed it):
+#
+#   ansible-playbook -i "nettest.local," setup_nettest_portable.yml \
+#      -e ansible_user=nettest -e ansible_password=nettest1234 \
+#      -e ansible_become_password=nettest1234
+#
+# ----------------
+#
+# Copyright (c) 2026 Rich Brown
+# Blueberry Hill Software
+# rich.brown@blueberryhillsoftware.com
+# GPL v2 - use it, enjoy it, and let me know if it helps!
+#
+##############################################################
+
+- name: Configure a fresh board as a nettest-portable server
+  hosts: all
+  remote_user: root
+  become: true
+  gather_facts: true   # needed for distribution, release & architecture
+
+  vars:
+    ansible_password: "{{ root_password | default('') }}"
+    ansible_python_interpreter: /usr/bin/python3
+
+    nettest_user: nettest
+    nettest_password: nettest1234
+    nettest_home: "/home/{{ nettest_user }}"
+
+    nettest_hostname: nettest
+    nettest_timezone: America/New_York
+    nettest_dir: "{{ nettest_home }}/nettest-portable"
+    nettest_compose_url: https://raw.githubusercontent.com/richb-hanover/nettest-portable/main/docker-compose.yml
+
+    docker_arch_map:
+      x86_64: amd64
+      aarch64: arm64
+      armv7l: armhf
+    docker_arch: "{{ docker_arch_map[ansible_architecture] | default(ansible_architecture) }}"
+    docker_distro: "{{ ansible_distribution | lower }}"   # ubuntu or debian
+
+  tasks:
+
+    # ---------- nettest user ----------
+
+    # on_create: a re-run never resets a password the admin has changed
+    - name: Create the nettest user with sudo access
+      user:
+        name: "{{ nettest_user }}"
+        password: "{{ nettest_password | password_hash('sha512', 'nettestsalt') }}"
+        update_password: on_create
+        shell: /bin/bash
+        groups: sudo
+        append: true
+
+    # ---------- time zone & tools ----------
+
+    - name: Set the time zone (DST handled automatically)
+      community.general.timezone:
+        name: "{{ nettest_timezone }}"
+
+    - name: Install network tools (dig, ifconfig)
+      apt:
+        update_cache: true
+        cache_valid_time: 3600
+        name:
+          - bind9-dnsutils   # dig
+          - net-tools        # ifconfig
+          - ca-certificates
+          - curl
+        state: present
+
+    # ---------- hostname & mDNS ----------
+
+    - name: Set the hostname
+      hostname:
+        name: "{{ nettest_hostname }}"
+
+    - name: Make the hostname resolve locally in /etc/hosts
+      lineinfile:
+        dest: /etc/hosts
+        regexp: '^127\.0\.1\.1\s'
+        line: "127.0.1.1 {{ nettest_hostname }}"
+        state: present
+
+    - name: Gather service facts
+      service_facts:
+
+    # The nettest-portable "mdns" container advertises nettest.local.
+    # Only one mDNS responder may run on a host, so turn off the host's.
+    - name: Disable and mask the host's avahi-daemon
+      systemd_service:
+        name: "{{ item }}"
+        state: stopped
+        enabled: false
+        masked: true
+      loop:
+        - avahi-daemon.socket
+        - avahi-daemon.service
+      when: "'avahi-daemon.service' in ansible_facts.services"
+
+    # ---------- Docker ----------
+
+    - name: Create the APT keyrings directory
+      file:
+        path: /etc/apt/keyrings
+        state: directory
+        mode: '0755'
+
+    - name: Download Docker's GPG key
+      get_url:
+        url: "https://download.docker.com/linux/{{ docker_distro }}/gpg"
+        dest: /etc/apt/keyrings/docker.asc
+        mode: '0644'
+
+    - name: Add Docker APT repository for this release
+      apt_repository:
+        repo: >-
+          deb [arch={{ docker_arch }} signed-by=/etc/apt/keyrings/docker.asc]
+          https://download.docker.com/linux/{{ docker_distro }}
+          {{ ansible_distribution_release }} stable
+        filename: docker
+        state: present
+
+    - name: Install Docker CE and plugins
+      apt:
+        update_cache: true
+        name:
+          - docker-ce
+          - docker-ce-cli
+          - containerd.io
+          - docker-buildx-plugin
+          - docker-compose-plugin
+        state: present
+
+    - name: Enable and start Docker
+      service:
+        name: docker
+        state: started
+        enabled: true
+
+    - name: Add nettest to the docker group
+      user:
+        name: "{{ nettest_user }}"
+        groups: docker
+        append: true
+
+    # ---------- nettest-portable containers ----------
+
+    - name: Create ~nettest/nettest-portable
+      file:
+        path: "{{ nettest_dir }}"
+        state: directory
+        owner: "{{ nettest_user }}"
+        group: "{{ nettest_user }}"
+        mode: '0755'
+
+    # Fetched only if missing; delete it and re-run to get a new one
+    - name: Download docker-compose.yml
+      get_url:
+        url: "{{ nettest_compose_url }}"
+        dest: "{{ nettest_dir }}/docker-compose.yml"
+        owner: "{{ nettest_user }}"
+        group: "{{ nettest_user }}"
+        mode: '0644'
+
+    - name: Pull the nettest-portable images
+      command: docker compose pull
+      args:
+        chdir: "{{ nettest_dir }}"
+      register: compose_pull
+      changed_when: "'Pulled' in compose_pull.stderr"
+
+    - name: Start the nettest-portable containers
+      command: docker compose up -d
+      args:
+        chdir: "{{ nettest_dir }}"
+      register: compose_up
+      changed_when: compose_up.stderr is search('Created|Recreated|Started')
+
+    # ---------- SSH lockdown ----------
+
+    # Don't lock root out until we know nettest can log in with its password.
+    # (Skipped on re-runs as nettest: that connection already proves it.)
+    - name: Verify that nettest can log in with its password
+      become: false
+      delegate_to: localhost
+      command: >-
+        sshpass -p {{ nettest_password | quote }}
+        ssh -o PubkeyAuthentication=no -o PreferredAuthentications=password
+        -o ConnectTimeout=10
+        {{ nettest_user }}@{{ ansible_host | default(inventory_hostname) }} true
+      changed_when: false
+      no_log: true
+      when: ansible_user | default('root') == 'root'
+
+    # Files in sshd_config.d are read first, and the first value wins,
+    # so this overrides anything in sshd_config or cloud-init's file
+    - name: Disallow root SSH logins; allow password logins
+      copy:
+        dest: /etc/ssh/sshd_config.d/00-nettest-hardening.conf
+        mode: '0644'
+        content: |
+          # Managed by Ansible (setup_nettest_portable.yml)
+          PermitRootLogin no
+          PasswordAuthentication yes
+
+    - name: Same settings in the main sshd_config
+      lineinfile:
+        dest: /etc/ssh/sshd_config
+        regexp: "^#?{{ item.key }}\\s"
+        line: "{{ item.key }} {{ item.value }}"
+        state: present
+      loop:
+        - { key: PermitRootLogin, value: "no" }
+        - { key: PasswordAuthentication, value: "yes" }
+
+    - name: Check the complete sshd configuration
+      command: sshd -t
+      changed_when: false
+
+    # ---------- DHCP networking ----------
+
+    - name: Check that netplan is installed
+      stat:
+        path: /usr/sbin/netplan
+      register: netplan_bin
+
+    - name: Stop if netplan isn't available
+      fail:
+        msg: "netplan not found: configure DHCP by hand on this image"
+      when: not netplan_bin.stat.exists
+
+    - name: Find existing netplan configs
+      find:
+        paths: /etc/netplan
+        patterns: "*.yaml,*.yml"
+        excludes: 10-dhcp-all-ethernet.yaml
+      register: old_netplan
+
+    - name: Create a folder for the old netplan configs
+      file:
+        path: /etc/netplan/disabled-by-ansible
+        state: directory
+        mode: '0700'
+      when: old_netplan.files | length > 0
+
+    - name: Move old netplan configs aside (netplan ignores subfolders)
+      command: mv "{{ item.path }}" /etc/netplan/disabled-by-ansible/
+      loop: "{{ old_netplan.files }}"
+
+    - name: Configure all Ethernet interfaces for DHCP (applied at reboot)
+      copy:
+        dest: /etc/netplan/10-dhcp-all-ethernet.yaml
+        mode: '0600'
+        content: |
+          # Managed by Ansible (setup_nettest_portable.yml)
+          network:
+            version: 2
+            renderer: {{ 'NetworkManager' if ansible_facts.services['NetworkManager.service'] is defined
+                         and ansible_facts.services['NetworkManager.service'].state == 'running'
+                         else 'networkd' }}
+            ethernets:
+              all-ethernet:
+                match:
+                  name: "e*"
+                dhcp4: true
+                dhcp6: true
+
+    - name: Check the netplan config
+      command: netplan generate
+      changed_when: false
+
+    # ---------- reboot ----------
+
+    # Fire-and-forget: root login is now disabled and the IP may change,
+    # so Ansible can't reconnect to check on it
+    - name: Reboot to apply SSH and network changes
+      shell: sleep 2 && systemctl reboot
+      async: 1
+      poll: 0
+
+    - name: Done
+      debug:
+        msg: >-
+          Rebooting. In a minute or so, connect with `ssh nettest@nettest.local`
+          (password nettest1234 - change it with `passwd`)
+          and browse to http://nettest.local/

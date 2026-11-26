@@ -45,9 +45,9 @@ To use another account, append `-e ansible_user=other_user`
   to log in as `other_user` instead of `root`
 
 ```
-ansible-playbook -i "hostname," create_deploy_account.yml -k
+ansible-playbook -i "hostname," setup_deploy_account.yml -k
 -- or, if they're not "root"... --
-ansible-playbook -i "hostname," create_deploy_account.yml -k \
+ansible-playbook -i "hostname," setup_deploy_account.yml -k \
     -e ansible_user=other_user
 ```
 
@@ -87,6 +87,31 @@ Currently, the following packages are installed/configured:
 ```
 ansible-playbook -i "hostname," setup_packages.yml --ask-become-pass -u deploy
 ```
+
+## Set up a nettest-portable box
+
+This playbook turns a freshly-imaged Armbian/Ubuntu board into a
+[nettest-portable](https://github.com/richb-hanover/nettest-portable) server.
+It logs in as root and creates a `nettest` sudo user with password
+`nettest1234` (no SSH key; the admin should change the password).
+It then sets the America/New_York time zone,
+installs `dig` and `ifconfig`, installs Docker, and starts the nettest-portable
+containers in `~nettest/nettest-portable`. The `mdns` container advertises
+`nettest.local`, so the playbook disables the host's own avahi-daemon.
+Finally it disables root SSH logins (password logins stay on), switches the Ethernet
+interfaces to DHCP, and reboots.
+
+First, `ssh root@IP-ADDRESS` once by hand to finish the image's first-login
+wizard (set a root password; press Ctrl-C to skip creating a user).
+Then run:
+
+```
+ansible-playbook -i "IP-ADDRESS," setup_nettest_portable.yml \
+   -e root_password=THE-ROOT-PASSWORD
+```
+
+Afterwards, use `ssh nettest@nettest.local` and browse to `http://nettest.local/`.
+See the comments in the playbook for re-running it as `nettest`.
 
 ## Test connectivity
 

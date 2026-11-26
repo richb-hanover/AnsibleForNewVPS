@@ -77,7 +77,8 @@
     hashed_password: "{{ deploy_password | password_hash('sha512') }}"
     my_ssh_key: "{{ lookup('file', lookup('env','HOME') + '/.ssh/id_rsa.pub') }}"
     # ubuntu_common_ssh_port: 22
-
+    ansible_python_interpreter: /usr/bin/python3
+    
   tasks:
 
     # check if params are valid: abort the remaining tasks if not
